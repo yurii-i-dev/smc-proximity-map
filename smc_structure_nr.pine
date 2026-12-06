@@ -1,0 +1,160 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © yurii-i-dev
+//@version=6
+indicator("SMC Structure — Non-Repainting", shorttitle = "SMC-NR", overlay = true, max_boxes_count = 300, max_lines_count = 300, max_labels_count = 300)
+
+// ─── Inputs ────────────────────────────────────────────────────────────────
+swingLen  = input.int(5, "Swing length (bars each side)", minval = 2, group = "Structure")
+showBOS   = input.bool(true, "Show BOS / CHoCH", group = "Structure")
+showSweep = input.bool(true, "Show liquidity sweeps", group = "Structure")
+showOB    = input.bool(true, "Show order blocks", group = "Order blocks")
+obMax     = input.int(3, "Max active OBs per side", minval = 1, maxval = 20, group = "Order blocks")
+obScan    = input.int(50, "OB search window, bars", minval = 5, maxval = 200, group = "Order blocks")
+showFVG   = input.bool(true, "Show fair value gaps", group = "Fair value gaps")
+fvgMax    = input.int(3, "Max active FVGs per side", minval = 1, maxval = 50, group = "Fair value gaps")
+fvgMinAtr = input.float(0.3, "Min FVG size, x ATR(14)", minval = 0.0, step = 0.05, group = "Fair value gaps")
+cBull     = input.color(color.teal, "Bullish", group = "Colors")
+cBear     = input.color(color.red, "Bearish", group = "Colors")
+
+// ─── State ─────────────────────────────────────────────────────────────────
+// Everything below is decided on CONFIRMED bars only, so nothing drawn on a closed
+// bar ever changes later (no repainting). Pivots are confirmed swingLen bars late by design.
+atr = ta.atr(14)
+ph  = ta.pivothigh(high, swingLen, swingLen)
+pl  = ta.pivotlow(low, swingLen, swingLen)
+
+var float lastHigh    = na
+var int   lastHighBar = na
+var bool  highTaken   = true
+var bool  highSwept   = true
+var float lastLow     = na
+var int   lastLowBar  = na
+var bool  lowTaken    = true
+var bool  lowSwept    = true
+var int   trend       = 0          // 1 = bullish structure, -1 = bearish, 0 = unknown
+
+var array<box> bullOB  = array.new<box>()
+var array<box> bearOB  = array.new<box>()
+var array<box> bullFVG = array.new<box>()
+var array<box> bearFVG = array.new<box>()
+
+// ─── Helpers ───────────────────────────────────────────────────────────────
+trim(array<box> a, int maxN) =>
+    while a.size() > maxN
+        box.delete(a.shift())
+
+// Remove zones that price has CLOSED through (wicks do not count).
+// isBull = true: zone is support, invalid when close < bottom.
+invalidate(array<box> a, bool isBull) =>
+    if a.size() > 0
+        for i = a.size() - 1 to 0
+            b = a.get(i)
+            if isBull ? close < b.get_bottom() : close > b.get_top()
+                box.delete(b)
+                a.remove(i)
+
+// Zones stay a fixed width to the right of the last bar instead of filling the whole chart.
+stretch(array<box> a) =>
+    for b in a
+        b.set_right(bar_index + 10)
+
+// Last opposite-colour candle before the break = order block (body only).
+findOB(bool bullish, int window) =>
+    int idx = na
+    for i = 1 to window
+        if bullish ? close[i] < open[i] : close[i] > open[i]
+            idx := i
+            break
+    idx
+
+if not na(ph)
+    lastHigh    := ph
+    lastHighBar := bar_index - swingLen
+    highTaken   := false
+    highSwept   := false
+if not na(pl)
+    lastLow    := pl
+    lastLowBar := bar_index - swingLen
+    lowTaken   := false
+    lowSwept   := false
+
+// ─── Signals (confirmed bars only) ─────────────────────────────────────────
+ok = barstate.isconfirmed
+
+bullBreak  = ok and not highTaken and not na(lastHigh) and close > lastHigh
+bearBreak  = ok and not lowTaken  and not na(lastLow)  and close < lastLow
+bullChoch  = bullBreak and trend == -1
+bearChoch  = bearBreak and trend == 1
+bsSweep    = ok and not highTaken and not highSwept and not na(lastHigh) and high > lastHigh and close <= lastHigh
+ssSweep    = ok and not lowTaken  and not lowSwept  and not na(lastLow)  and low  < lastLow  and close >= lastLow
+fvgUp      = ok and low > high[2] and (low - high[2]) >= fvgMinAtr * atr
+fvgDn      = ok and high < low[2] and (low[2] - high) >= fvgMinAtr * atr
+
+newBullOB = false
+newBearOB = false
+
+if bullBreak
+    if showBOS
+        line.new(lastHighBar, lastHigh, bar_index, lastHigh, color = cBull, style = line.style_dashed)
+        label.new(math.round((lastHighBar + bar_index) / 2), lastHigh, bullChoch ? "CHoCH" : "BOS", style = label.style_label_down, color = color.new(color.white, 100), textcolor = cBull, size = size.small)
+    if showOB
+        win = math.max(1, math.min(obScan, bar_index - lastHighBar))
+        k = findOB(true, win)
+        if not na(k)
+            bullOB.push(box.new(bar_index - k, math.max(open[k], close[k]), bar_index, math.min(open[k], close[k]), border_color = cBull, bgcolor = color.new(cBull, 85), extend = extend.none))
+            newBullOB := true
+            trim(bullOB, obMax)
+    highTaken := true
+    trend := 1
+
+if bearBreak
+    if showBOS
+        line.new(lastLowBar, lastLow, bar_index, lastLow, color = cBear, style = line.style_dashed)
+        label.new(math.round((lastLowBar + bar_index) / 2), lastLow, bearChoch ? "CHoCH" : "BOS", style = label.style_label_up, color = color.new(color.white, 100), textcolor = cBear, size = size.small)
+    if showOB
+        win = math.max(1, math.min(obScan, bar_index - lastLowBar))
+        k = findOB(false, win)
+        if not na(k)
+            bearOB.push(box.new(bar_index - k, math.max(open[k], close[k]), bar_index, math.min(open[k], close[k]), border_color = cBear, bgcolor = color.new(cBear, 85), extend = extend.none))
+            newBearOB := true
+            trim(bearOB, obMax)
+    lowTaken := true
+    trend := -1
+
+if bsSweep
+    highSwept := true
+if ssSweep
+    lowSwept := true
+if showSweep and bsSweep
+    label.new(bar_index, high, "✕ BSL", style = label.style_label_down, color = color.new(color.white, 100), textcolor = cBear, size = size.tiny)
+if showSweep and ssSweep
+    label.new(bar_index, low, "✕ SSL", style = label.style_label_up, color = color.new(color.white, 100), textcolor = cBull, size = size.tiny)
+
+if showFVG and fvgUp
+    bullFVG.push(box.new(bar_index - 2, low, bar_index, high[2], border_color = color.new(cBull, 60), bgcolor = color.new(cBull, 90), extend = extend.none))
+    trim(bullFVG, fvgMax)
+if showFVG and fvgDn
+    bearFVG.push(box.new(bar_index - 2, low[2], bar_index, high, border_color = color.new(cBear, 60), bgcolor = color.new(cBear, 90), extend = extend.none))
+    trim(bearFVG, fvgMax)
+
+if ok
+    invalidate(bullOB, true)
+    invalidate(bearOB, false)
+    invalidate(bullFVG, true)
+    invalidate(bearFVG, false)
+stretch(bullOB)
+stretch(bearOB)
+stretch(bullFVG)
+stretch(bearFVG)
+
+// ─── Alerts (fire once, on bar close) ──────────────────────────────────────
+alertcondition(bullBreak and not bullChoch, "Bullish BOS", "SMC-NR: bullish BOS on {{ticker}} {{interval}} at {{close}}")
+alertcondition(bearBreak and not bearChoch, "Bearish BOS", "SMC-NR: bearish BOS on {{ticker}} {{interval}} at {{close}}")
+alertcondition(bullChoch, "Bullish CHoCH", "SMC-NR: bullish CHoCH on {{ticker}} {{interval}} at {{close}}")
+alertcondition(bearChoch, "Bearish CHoCH", "SMC-NR: bearish CHoCH on {{ticker}} {{interval}} at {{close}}")
+alertcondition(ssSweep, "Sell-side sweep", "SMC-NR: sell-side liquidity swept on {{ticker}} {{interval}}")
+alertcondition(bsSweep, "Buy-side sweep", "SMC-NR: buy-side liquidity swept on {{ticker}} {{interval}}")
+alertcondition(newBullOB, "New bullish OB", "SMC-NR: new bullish order block on {{ticker}} {{interval}}")
+alertcondition(newBearOB, "New bearish OB", "SMC-NR: new bearish order block on {{ticker}} {{interval}}")
+alertcondition(fvgUp, "New bullish FVG", "SMC-NR: new bullish FVG on {{ticker}} {{interval}}")
+alertcondition(fvgDn, "New bearish FVG", "SMC-NR: new bearish FVG on {{ticker}} {{interval}}")
