@@ -2,7 +2,7 @@
 
 A TradingView indicator (Pine Script v6) that maps ICT / Smart Money Concepts zones and liquidity, shows only what matters near the current price, and never repaints a confirmed level.
 
-![XAUUSD 4h](screenshot.png)
+![XAUUSD 4h](screenshot%20%281%29.png)
 
 ## Why another SMC indicator
 
